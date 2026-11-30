@@ -1,0 +1,9 @@
+{
+  "name": "VINDICATE-65 画像進捗・提出アプリ",
+  "short_name": "V65画像進捗",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#0b3559",
+  "lang": "ja"
+}

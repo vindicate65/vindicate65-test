@@ -1,0 +1,64 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasProfile() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isAdmin() {
+      return hasProfile() && userDoc().data.role == "admin";
+    }
+
+    function mySiteCode() {
+      return userDoc().data.site_code;
+    }
+
+    // ユーザー権限プロファイル（本人は自分の読込のみ可、権限変更は admin のみ）
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // 施設マスタ（SharePoint URL 等：自施設のみ読込可、編集は admin のみ）
+    match /sites/{siteCode} {
+      allow read: if isAdmin() || (hasProfile() && mySiteCode() == siteCode);
+      allow write: if isAdmin();
+    }
+
+    // 症例＆撮影進捗台帳（非識別項目のみ：研究ID・手術日・撮影ステータス）
+    match /cases/{studyId} {
+      allow read: if isAdmin()
+        || (hasProfile() && resource.data.site_code == mySiteCode());
+
+      allow create: if isAdmin()
+        || (
+          hasProfile()
+          && userDoc().data.role == "site"
+          && request.resource.data.site_code == mySiteCode()
+          && request.resource.data.study_id == studyId
+        );
+
+      allow update: if isAdmin()
+        || (
+          hasProfile()
+          && userDoc().data.role == "site"
+          && resource.data.site_code == mySiteCode()
+          && request.resource.data.site_code == mySiteCode()
+          && request.resource.data.study_id == resource.data.study_id
+        );
+
+      // 誤削除防止のため削除は中央事務局（admin）のみ許可
+      allow delete: if isAdmin();
+    }
+  }
+}

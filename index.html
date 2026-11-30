@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b3559" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>VINDICATE-65 画像進捗・提出アプリ</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">V65</span>
+        <div>
+          <h1>VINDICATE-65 画像進捗・提出</h1>
+          <p class="brand-sub" id="headerSub">台帳: Firebase（非識別のみ） ／ 画像: SharePoint</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <button type="button" class="icon-btn hidden" id="btnSignOut">ログアウト</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- ==================== 未設定ガイド ==================== -->
+    <section class="card hidden" id="viewNotConfigured">
+      <h2>⚙️ Firebase 設定が未入力です</h2>
+      <p class="hint">
+        <code>firebase-config.js</code> に Firebase プロジェクトの設定値を貼り付けて保存するとログイン画面が有効になります。
+      </p>
+      <ol class="setup-steps">
+        <li>Firebase コンソール（無料 Spark プラン・東京リージョン）を作成</li>
+        <li>Authentication（メール/パスワード）と Firestore（<code>asia-northeast1</code>）を有効化</li>
+        <li><code>firestore.rules</code> を Firestore の「ルール」タブに貼り付けて公開</li>
+        <li>ウェブアプリ登録で表示された <code>firebaseConfig</code> を <code>firebase-config.js</code> へ貼り付け</li>
+      </ol>
+      <p class="hint">詳しい手順は <code>README.md</code> をご覧ください。</p>
+    </section>
+
+    <!-- ==================== ログイン画面 ==================== -->
+    <section class="card hidden" id="viewLogin">
+      <h2>研究者ログイン</h2>
+      <p class="hint">
+        発行された施設アカウント（または中央事務局アカウント）でサインインしてください。<br />
+        <strong>🔒 画像は Firebase に一切保存されず、帝京大 SharePoint へ提出します。</strong>
+      </p>
+      <form id="loginForm" class="form-stack">
+        <label class="field">
+          <span>メールアドレス</span>
+          <input type="email" id="loginEmail" required autocomplete="username" placeholder="example@domain.com" />
+        </label>
+        <label class="field">
+          <span>パスワード</span>
+          <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="パスワード" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-lg full-btn" id="btnLoginSubmit">ログイン</button>
+      </form>
+      <div class="msg-box err hidden" id="loginError"></div>
+    </section>
+
+    <!-- ==================== プロファイル未登録ガイド（初回セットアップ用） ==================== -->
+    <section class="card hidden" id="viewNoProfile">
+      <h2>初回アカウント紐づけが必要です</h2>
+      <p class="hint">
+        ログインは成功しましたが、Firestore の <code>users</code> コレクションにこのアカウントの権限（管理者または施設コード）がまだ登録されていません。
+      </p>
+      <div class="code-panel">
+        <div><strong>メール：</strong><span id="noProfileEmail"></span></div>
+        <div class="uid-row">
+          <strong>UID：</strong><code id="noProfileUid"></code>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnCopyUid">コピー</button>
+        </div>
+      </div>
+      <p class="hint">
+        <strong>管理者（初回）の設定方法：</strong><br />
+        Firebase コンソール → Firestore Database → コレクション <code>users</code> を開始 → ドキュメント ID に上の UID を貼り付け、フィールドに
+        <code>role: "admin"</code>、<code>site_code: "HQ"</code>、<code>email: "(このメール)"</code> を追加してから再読み込みしてください。
+      </p>
+      <button type="button" class="btn btn-primary full-btn" id="btnReloadProfile">登録したので再読み込み</button>
+    </section>
+
+    <!-- ==================== メイン画面（ログイン後） ==================== -->
+    <section class="hidden" id="viewApp">
+      <!-- ナビゲーションタブ -->
+      <nav class="main-tabs">
+        <button type="button" class="main-tab active" data-tab="cases">📋 症例・撮影進捗</button>
+        <button type="button" class="main-tab hidden" data-tab="sync" id="tabSync">🔄 SharePoint照合</button>
+        <button type="button" class="main-tab hidden" data-tab="admin" id="tabAdmin">⚙️ 事務局管理</button>
+      </nav>
+
+      <!-- ===== タブ1: 症例＆撮影マトリクス ===== -->
+      <div class="tab-pane active" id="paneCases">
+        <div class="privacy-strip">
+          <strong>🔒 ルール：</strong>
+          氏名・カルテ番号・生年月日は絶対に入力しないでください。撮影原本はカメラロールに保存されず、黒塗り後に SharePoint へ格納します。
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h2 id="casesTitle">症例一覧（X線 6項目）</h2>
+            <button type="button" class="btn btn-sm btn-primary" id="btnOpenAddCase">＋ 症例追加</button>
+          </div>
+
+          <div class="filter-bar">
+            <input type="search" id="caseSearch" placeholder="研究ID・手術日で検索（例: 001 / 2026-11）" />
+            <select id="adminSiteFilter" class="hidden">
+              <option value="ALL">全施設を表示</option>
+            </select>
+          </div>
+
+          <div class="legend-row">
+            <span class="leg"><i class="dot missing"></i>未撮影</span>
+            <span class="leg"><i class="dot reported"></i>施設提出済</span>
+            <span class="leg"><i class="dot verified"></i>中央確認済</span>
+            <span class="leg"><i class="dot rejected"></i>再提出依頼</span>
+          </div>
+
+          <div id="casesContainer" class="cases-container"></div>
+        </div>
+      </div>
+
+      <!-- ===== タブ2: 中央事務局 SharePoint ファイル名一括照合 ===== -->
+      <div class="tab-pane" id="paneSync">
+        <div class="card">
+          <h2>SharePoint → Firebase 台帳 一括アップデート</h2>
+          <p class="hint">
+            SharePoint と同期した PC フォルダを選択（またはファイル名一覧を貼り付け）すると、<strong>画像本体は一切送信せずファイル名だけ</strong>を解析し、
+            実在確認できた画像をまとめて <strong>✅ 中央確認済</strong> に更新します。
+          </p>
+
+          <div class="sync-inputs">
+            <label class="btn btn-primary full-btn">
+              📂 SharePoint 同期フォルダを選択してスキャン
+              <input type="file" id="spFolderInput" webkitdirectory multiple hidden />
+            </label>
+
+            <label class="btn btn-ghost full-btn">
+              📄 複数ファイルを選択してスキャン
+              <input type="file" id="spFilesInput" multiple hidden />
+            </label>
+
+            <details class="paste-box">
+              <summary>ファイル名テキストを貼り付けて照合する（任意）</summary>
+              <textarea id="spPasteInput" rows="5" placeholder="例:&#10;V65-01-001__PRE_AP__20261130-1510.jpg&#10;V65-01-001__PRE_AX__20261130-1512.jpg"></textarea>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnParsePasted">貼り付けたファイル名を解析</button>
+            </details>
+          </div>
+
+          <div id="syncPreviewArea" class="hidden">
+            <h3>解析結果プレビュー</h3>
+            <div id="syncSummary" class="msg-box"></div>
+            <div class="table-wrap">
+              <table class="sync-table">
+                <thead>
+                  <tr>
+                    <th>研究ID</th>
+                    <th>区分</th>
+                    <th>現在</th>
+                    <th>更新後</th>
+                    <th>ファイル名</th>
+                  </tr>
+                </thead>
+                <tbody id="syncTableBody"></tbody>
+              </table>
+            </div>
+            <button type="button" class="btn btn-accent btn-lg full-btn" id="btnApplySync" disabled>
+              この内容で Firebase 台帳を一括更新する
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== タブ3: 中央事務局 施設・ユーザー設定 ===== -->
+      <div class="tab-pane" id="paneAdmin">
+        <div class="card">
+          <h2>1. 施設と SharePoint フォルダ URL の登録</h2>
+          <p class="hint">ここに施設ごとの SharePoint URL を登録しておくと、各施設の先生は撮影後に 1 タップで自分の提出先フォルダを開けます。</p>
+          <form id="siteForm" class="form-stack">
+            <div class="two-col">
+              <label class="field">
+                <span>施設コード（2桁）</span>
+                <input type="text" id="adminSiteCode" maxlength="2" required placeholder="01" />
+              </label>
+              <label class="field">
+                <span>表示名</span>
+                <input type="text" id="adminSiteName" required placeholder="テスト施設 01" />
+              </label>
+            </div>
+            <label class="field">
+              <span>施設用 SharePoint フォルダ URL</span>
+              <input type="url" id="adminSiteSpUrl" required placeholder="https://facultyteikyo.sharepoint.com/..." />
+            </label>
+            <button type="submit" class="btn btn-primary">施設情報を保存</button>
+          </form>
+          <div id="sitesList" class="mini-list"></div>
+        </div>
+
+        <div class="card">
+          <h2>2. 研究者アカウントの権限紐づけ</h2>
+          <p class="hint">Firebase Authentication でユーザーを作成したあと、表示される UID をここで施設コードに紐づけます。</p>
+          <form id="userForm" class="form-stack">
+            <label class="field">
+              <span>Firebase Authentication の UID</span>
+              <input type="text" id="adminUserUid" required placeholder="UID を貼り付け" />
+            </label>
+            <div class="two-col">
+              <label class="field">
+                <span>メールアドレス（メモ用）</span>
+                <input type="email" id="adminUserEmail" required placeholder="doctor@example.com" />
+              </label>
+              <label class="field">
+                <span>権限ロール</span>
+                <select id="adminUserRole">
+                  <option value="site">参加施設（site）</option>
+                  <option value="admin">中央事務局（admin）</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">
+              <span>所属施設コード（2桁、事務局は HQ）</span>
+              <input type="text" id="adminUserSiteCode" required placeholder="01" />
+            </label>
+            <button type="submit" class="btn btn-primary">ユーザー権限を保存</button>
+          </form>
+          <div id="usersList" class="mini-list"></div>
+        </div>
+      </div>
+
+      <!-- ==================== 撮影・匿名化・提出ワークフロー画面 ==================== -->
+      <section class="card hidden" id="viewCaptureFlow">
+        <div class="flow-header">
+          <button type="button" class="btn btn-sm btn-ghost" id="btnExitFlow">← 一覧へ戻る</button>
+          <div class="flow-target" id="flowTargetLabel"></div>
+        </div>
+
+        <!-- 管理者向けの直接ステータス変更バー -->
+        <div class="admin-slot-bar hidden" id="adminSlotBar">
+          <span>事務局ステータス操作：</span>
+          <button type="button" class="btn btn-sm btn-accent" id="btnAdminVerify">✅ 中央確認済</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnAdminReject">🔴 再提出依頼</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnAdminReset">⬜ 未撮影に戻す</button>
+        </div>
+
+        <!-- 既存ステータス情報 -->
+        <div class="slot-info-box hidden" id="slotInfoBox"></div>
+
+        <!-- 12か月時のみ X線撮影日入力（任意・推奨） -->
+        <div class="xr-date-row hidden" id="flowXrDateRow">
+          <label class="field">
+            <span>12か月 X 線の撮影日（推奨・ファイル名に自動付与）</span>
+            <input type="date" id="flowXrDate" />
+          </label>
+        </div>
+
+        <!-- ステップA: 撮影 / 画像選択 -->
+        <div id="flowStepCapture">
+          <h3>Step A：モニター撮影（カメラロール非保存）または画像選択</h3>
+          <p class="hint">PACS で患者情報を非表示にし、モニター正面から撮影してください。</p>
+
+          <div id="cameraLaunchArea" class="form-stack">
+            <button type="button" class="btn btn-primary btn-lg full-btn" id="btnStartCamera">
+              📷 アプリ内カメラを起動（カメラロール非保存）
+            </button>
+            <label class="btn btn-ghost full-btn">
+              📁 画像ファイルを選択（テスト・PC用）
+              <input type="file" id="fallbackFileInput" accept="image/*" hidden />
+            </label>
+          </div>
+
+          <div id="cameraLiveArea" class="camera-stage hidden">
+            <div class="camera-hud">
+              <span class="pill-safe">🔒 カメラロール非保存</span>
+              <span class="pill-tilt" id="tiltIndicator">水平チェック: 待機中</span>
+            </div>
+            <div class="camera-viewport">
+              <video id="cameraVideo" autoplay playsinline muted></video>
+              <div class="guide-overlay">
+                <div class="guide-frame">
+                  <div class="grid-lines" id="gridLines"></div>
+                  <span class="guide-caption">四隅（氏名・ID領域）を枠外にして正面から撮影</span>
+                </div>
+              </div>
+            </div>
+            <div class="inline-row center">
+              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleGrid">グリッド</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnEnableTilt">傾き検知 ON</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnCloseCamera">閉じる</button>
+            </div>
+            <button type="button" class="shutter-btn" id="btnShutter" aria-label="撮影">
+              <span class="shutter-inner"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- ステップB: 切り抜き＆黒塗り -->
+        <div id="flowStepEdit" class="hidden">
+          <div class="card-head-row">
+            <h3>Step B：切り抜き・個人情報黒塗り</h3>
+            <span class="pill-safe">EXIF 自動消去</span>
+          </div>
+
+          <div class="tool-tabs">
+            <button type="button" class="tool-tab active" data-tool="rect">⬛ 四角黒塗り</button>
+            <button type="button" class="tool-tab" data-tool="brush">🖌 なぞり黒塗り</button>
+            <button type="button" class="tool-tab" data-tool="crop">✂ 四隅カット</button>
+          </div>
+
+          <div class="tool-subbar" id="subbarRect">
+            <span class="small-txt">画像上をドラッグして氏名・ID 領域を黒塗りします。</span>
+          </div>
+          <div class="tool-subbar hidden" id="subbarBrush">
+            <label class="brush-control">太さ: <input type="range" id="brushSize" min="14" max="80" value="36" /></label>
+          </div>
+          <div class="tool-subbar hidden" id="subbarCrop">
+            <div class="inline-row">
+              <button type="button" class="btn btn-sm btn-secondary" id="btnCropQuick">四隅自動カット（上下10%・左右6%）</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnCropReset">リセット</button>
+            </div>
+            <div class="crop-sliders">
+              <label>上 <input type="range" id="cropTop" min="0" max="35" value="0" /><span id="cropTopVal">0%</span></label>
+              <label>下 <input type="range" id="cropBottom" min="0" max="35" value="0" /><span id="cropBottomVal">0%</span></label>
+              <label>左 <input type="range" id="cropLeft" min="0" max="35" value="0" /><span id="cropLeftVal">0%</span></label>
+              <label>右 <input type="range" id="cropRight" min="0" max="35" value="0" /><span id="cropRightVal">0%</span></label>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="btnApplyCrop">切り抜きを確定</button>
+          </div>
+
+          <div class="editor-canvas-wrap">
+            <canvas id="editorCanvas"></canvas>
+          </div>
+
+          <div class="inline-row">
+            <button type="button" class="btn btn-sm btn-ghost" id="btnRotate90">↻ 90°回転</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnUndo">↶ 戻す</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnClearMasks">全消去</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnRetake">撮り直し</button>
+          </div>
+
+          <div class="flow-next-row">
+            <button type="button" class="btn btn-primary btn-lg full-btn" id="btnFinalizeEdit">匿名化を確定して確認へ →</button>
+          </div>
+        </div>
+
+        <!-- ステップC: 確認・保存・SharePoint格納・提出報告 -->
+        <div id="flowStepSubmit" class="hidden">
+          <h3>Step C：確認・SharePoint へ格納・提出報告</h3>
+
+          <div class="final-preview-wrap">
+            <img id="finalPreviewImg" alt="最終確認プレビュー" />
+            <div class="final-meta" id="finalMeta"></div>
+          </div>
+
+          <div class="filename-box">
+            <span class="fn-label">論理ファイル名（SharePoint 照合用・上書き防止）</span>
+            <div class="fn-row">
+              <code id="generatedFilename">-</code>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnCopyFilename">コピー</button>
+            </div>
+          </div>
+
+          <div class="checklist-box">
+            <label class="check-row">
+              <input type="checkbox" id="chkNoPii" />
+              <span>氏名・カルテ番号・生年月日等の<strong>直接識別子が映り込んでいない</strong>ことを確認しました</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="chkRightView" />
+              <span><strong>研究 ID・タイミング・方向（AP / 軸位）</strong>が一致していることを確認しました</span>
+            </label>
+          </div>
+
+          <div class="form-stack">
+            <button type="button" class="btn btn-primary btn-lg full-btn" id="btnSaveJpeg" disabled>
+              ① 匿名化 JPEG を保存（ダウンロード）
+            </button>
+            <button type="button" class="btn btn-secondary btn-lg full-btn hidden" id="btnShareJpeg" disabled>
+              📤 共有メニューで保存・送信
+            </button>
+            <button type="button" class="btn btn-accent btn-lg full-btn" id="btnOpenSiteSp" disabled>
+              ② 自施設の SharePoint を開いてアップロード ↗
+            </button>
+            <button type="button" class="btn btn-report btn-lg full-btn" id="btnMarkReported" disabled>
+              ③ SharePoint へアップロード完了（台帳を「提出済」に更新）
+            </button>
+          </div>
+
+          <div class="msg-box ok hidden" id="reportedDoneBox"></div>
+
+          <div class="next-pair-wrap hidden" id="nextPairWrap">
+            <button type="button" class="btn btn-primary full-btn" id="btnNextPair"></button>
+          </div>
+
+          <div class="inline-row" style="margin-top:12px;">
+            <button type="button" class="btn btn-sm btn-ghost" id="btnBackToEdit">← 黒塗りを修正</button>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- モーダル：新規症例追加（最小項目：研究ID＋手術日のみ） -->
+  <div class="modal-backdrop hidden" id="addCaseModal">
+    <div class="modal-card">
+      <div class="card-head-row">
+        <h2>新規症例を追加</h2>
+        <button type="button" class="btn btn-sm btn-ghost" id="btnCloseAddCase">閉じる</button>
+      </div>
+      <p class="warn-mini">⚠️ 氏名・カルテ番号・生年月日は入力しないでください（研究 ID と手術日のみ管理します）。</p>
+      <form id="addCaseForm" class="form-stack">
+        <label class="field hidden" id="addCaseSiteWrap">
+          <span>施設コード（2桁・事務局用）</span>
+          <input type="text" id="newCaseSiteCode" maxlength="2" placeholder="01" />
+        </label>
+        <label class="field">
+          <span>研究 ID（例: V65-01-001）</span>
+          <input type="text" id="newCaseStudyId" required placeholder="V65-01-001" />
+        </label>
+        <label class="field">
+          <span>手術日</span>
+          <input type="date" id="newCaseSurgeryDate" required />
+        </label>
+        <button type="submit" class="btn btn-primary full-btn">台帳に登録する</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
